@@ -33,6 +33,18 @@ public class LibraryService {
       return Result.failure("BORROW_LIMIT");
     }
     Book entity = book.get();
+
+    if (entity.getLoanedTo() != null) {
+      return Result.failure("ALREADY_LOANED");
+    }
+    if (!entity.getReservationQueue().isEmpty()) {
+      String head = entity.getReservationQueue().get(0);
+      if (!memberId.equals(head)) {
+        return Result.failure("RESERVED");
+      }
+      entity.getReservationQueue().remove(0);
+    }
+
     entity.setLoanedTo(memberId);
     entity.setDueDate(LocalDate.now().plusDays(DEFAULT_LOAN_DAYS));
     bookRepository.save(entity);
@@ -46,12 +58,33 @@ public class LibraryService {
     }
 
     Book entity = book.get();
+    if (entity.getLoanedTo() == null) {
+      return ResultWithNext.failure();
+    }
+    if (!entity.getLoanedTo().equals(memberId)) {
+      return ResultWithNext.failure();
+    }
+
     entity.setLoanedTo(null);
     entity.setDueDate(null);
-    String nextMember =
-        entity.getReservationQueue().isEmpty() ? null : entity.getReservationQueue().get(0);
+
+    String nextAssigned = null;
+    while (!entity.getReservationQueue().isEmpty()) {
+      String candidate = entity.getReservationQueue().remove(0);
+      if (!memberRepository.existsById(candidate)) {
+        continue;
+      }
+      if (!canMemberBorrow(candidate)) {
+        continue;
+      }
+      entity.setLoanedTo(candidate);
+      entity.setDueDate(LocalDate.now().plusDays(DEFAULT_LOAN_DAYS));
+      nextAssigned = candidate;
+      break;
+    }
+
     bookRepository.save(entity);
-    return ResultWithNext.success(nextMember);
+    return ResultWithNext.success(nextAssigned);
   }
 
   public Result reserveBook(String bookId, String memberId) {
@@ -64,6 +97,18 @@ public class LibraryService {
     }
 
     Book entity = book.get();
+    if (entity.getReservationQueue().contains(memberId)) {
+      return Result.failure("ALREADY_RESERVED");
+    }
+    if (entity.getLoanedTo() == null) {
+      if (canMemberBorrow(memberId)) {
+        entity.setLoanedTo(memberId);
+        entity.setDueDate(LocalDate.now().plusDays(DEFAULT_LOAN_DAYS));
+        bookRepository.save(entity);
+        return Result.success();
+      }
+    }
+
     entity.getReservationQueue().add(memberId);
     bookRepository.save(entity);
     return Result.success();
@@ -95,9 +140,12 @@ public class LibraryService {
     for (Book book : bookRepository.findAll()) {
       if (memberId.equals(book.getLoanedTo())) {
         active++;
+        if (active >= MAX_LOANS) {
+          return false;
+        }
       }
     }
-    return active < MAX_LOANS;
+    return true;
   }
 
   public List<Book> searchBooks(String titleContains, Boolean availableOnly, String loanedTo) {
